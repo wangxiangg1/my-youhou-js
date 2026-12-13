@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         TorrentKitty to MissAV & JavDB with Cover + Settings
 // @namespace    http://tampermonkey.net/
-// @version      5.1.1
+// @version      5.1.2
 // @description  TorrentKitty + JavDB + MissAV + Jable 全站增强：卡片流瀑布、三源高清封面、跨站直达互跳、全站私有两级收藏夹与 WebP 缓存、CF Worker+D1 端到端加密云同步 (Organic 配色版)
 // @author       Gemini 4 Neon
 // @match        *://www.torrentkitty.tv/*
@@ -1586,6 +1586,28 @@
                     font-size: 11px;
                     color: var(--tk-text-main);
                     max-width: 130px;
+                }
+
+                .tk-fav-added-time {
+                    font-size: 11px;
+                    color: var(--tk-text-muted);
+                    font-variant-numeric: tabular-nums;
+                    line-height: 1.3;
+                    display: flex;
+                    align-items: center;
+                    gap: 4px;
+                }
+
+                .tk-fav-sort-select {
+                    padding: 7px 10px;
+                    border-radius: 9px;
+                    border: 1px solid var(--tk-card-border);
+                    background: rgba(255, 255, 255, 0.92);
+                    font-size: 12px;
+                    font-weight: 600;
+                    color: var(--tk-earth-darker);
+                    cursor: pointer;
+                    flex-shrink: 0;
                 }
 
                 .tk-fav-detail-title {
@@ -6711,7 +6733,39 @@
                 activeFolderId: FavoritesManager.DEFAULT_FOLDER_ID,
                 globalQuery: '',
                 detailQuery: '',
+                sortOrder: 'created_desc', // 'created_desc' | 'created_asc'
                 pendingImport: null
+            };
+
+            const formatAddedTime = (ts, withSeconds = false) => {
+                const num = Number(ts);
+                if (!Number.isFinite(num) || num <= 0) return '';
+                const d = new Date(num);
+                if (Number.isNaN(d.getTime())) return '';
+                const pad = (n) => String(n).padStart(2, '0');
+                const base = `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+                return withSeconds ? `${base}:${pad(d.getSeconds())}` : base;
+            };
+
+            const getItemAddedTs = (item) => Number(item?.createdAt) || Number(item?.updatedAt) || 0;
+
+            const sortFavoriteItems = (items) => {
+                const list = [...items];
+                if (viewState.sortOrder === 'created_asc') {
+                    return list.sort((a, b) => getItemAddedTs(a) - getItemAddedTs(b));
+                }
+                return list.sort((a, b) => getItemAddedTs(b) - getItemAddedTs(a));
+            };
+
+            const matchesFavoriteQuery = (it, kw) => {
+                if (!kw) return true;
+                const addedStr = formatAddedTime(getItemAddedTs(it));
+                return (
+                    (it.code && it.code.toLowerCase().includes(kw)) ||
+                    (it.title && it.title.toLowerCase().includes(kw)) ||
+                    (it.magnet && it.magnet.toLowerCase().includes(kw)) ||
+                    (addedStr && addedStr.includes(kw))
+                );
             };
 
             const bodyWrap = document.createElement('div');
@@ -6867,6 +6921,19 @@
 
                 metaRow.append(codeBadge, sizeDate, folderSelect);
 
+                const addedTs = getItemAddedTs(item);
+                const addedText = formatAddedTime(addedTs);
+                const addedRow = document.createElement('div');
+                addedRow.className = 'tk-fav-added-time';
+                addedRow.textContent = `🕒 收藏于 ${addedText || '未知'}`;
+                if (addedTs > 0) {
+                    const fullAdded = formatAddedTime(addedTs, true);
+                    const updatedTs = Number(item.updatedAt) || 0;
+                    addedRow.title = updatedTs > addedTs + 60000
+                        ? `收藏添加时间：${fullAdded}\n最后更新时间：${formatAddedTime(updatedTs, true)}`
+                        : `收藏添加时间：${fullAdded}`;
+                }
+
                 const titleEl = document.createElement('div');
                 titleEl.className = 'tk-fav-detail-title';
                 titleEl.title = item.title || item.code;
@@ -6943,7 +7010,7 @@
                 };
 
                 footerActions.append(missavLink, javdbLink, removeBtn);
-                infoBox.append(metaRow, titleEl, magnetSection, footerActions);
+                infoBox.append(metaRow, addedRow, titleEl, magnetSection, footerActions);
                 card.append(coverBox, infoBox);
                 return card;
             };
@@ -7024,10 +7091,8 @@
                     clearSearchBtn.style.display = kw ? '' : 'none';
 
                     if (kw) {
-                        const matched = FavoritesManager.getItems('__ALL__').filter(it =>
-                            (it.code && it.code.toLowerCase().includes(kw)) ||
-                            (it.title && it.title.toLowerCase().includes(kw)) ||
-                            (it.magnet && it.magnet.toLowerCase().includes(kw))
+                        const matched = sortFavoriteItems(
+                            FavoritesManager.getItems('__ALL__').filter(it => matchesFavoriteQuery(it, kw))
                         );
                         const summary = document.createElement('div');
                         summary.className = 'tk-fav-search-summary';
@@ -7113,7 +7178,12 @@
 
                         const countEl = document.createElement('div');
                         countEl.className = 'tk-fav-folder-count';
-                        countEl.textContent = `${count} 条收藏`;
+                        const latestTs = items.length > 0 ? getItemAddedTs(items[0]) : 0;
+                        const latestDate = latestTs ? formatAddedTime(latestTs).slice(0, 10) : '';
+                        countEl.textContent = latestDate ? `${count} 条收藏 · 最近 ${latestDate}` : `${count} 条收藏`;
+                        if (latestTs) {
+                            countEl.title = `最近收藏时间：${formatAddedTime(latestTs, true)}`;
+                        }
 
                         const foot = document.createElement('div');
                         foot.className = 'tk-fav-folder-actions';
@@ -7294,9 +7364,24 @@
                 searchInput.type = 'text';
                 searchInput.className = 'tk-input-modern';
                 searchInput.style.flex = '1';
-                searchInput.placeholder = `🔍 在「${folderName}」内搜索番号、标题或磁力链...`;
+                searchInput.placeholder = `🔍 在「${folderName}」内搜索番号、标题、磁力或添加日期...`;
                 searchInput.value = viewState.detailQuery;
-                searchRow.appendChild(searchInput);
+
+                const sortSelect = document.createElement('select');
+                sortSelect.className = 'tk-fav-sort-select';
+                sortSelect.title = '按收藏添加时间排序';
+                [
+                    { value: 'created_desc', label: '🕒 添加时间：最新优先' },
+                    { value: 'created_asc', label: '🕒 添加时间：最早优先' }
+                ].forEach(optDef => {
+                    const opt = document.createElement('option');
+                    opt.value = optDef.value;
+                    opt.textContent = optDef.label;
+                    sortSelect.appendChild(opt);
+                });
+                sortSelect.value = viewState.sortOrder;
+
+                searchRow.append(searchInput, sortSelect);
 
                 const contentArea = document.createElement('div');
                 contentArea.className = 'tk-fav-scroll-area';
@@ -7304,12 +7389,8 @@
                 const getFiltered = () => {
                     const base = FavoritesManager.getItems(viewState.activeFolderId);
                     const kw = viewState.detailQuery.trim().toLowerCase();
-                    if (!kw) return base;
-                    return base.filter(it =>
-                        (it.code && it.code.toLowerCase().includes(kw)) ||
-                        (it.title && it.title.toLowerCase().includes(kw)) ||
-                        (it.magnet && it.magnet.toLowerCase().includes(kw))
-                    );
+                    const filtered = kw ? base.filter(it => matchesFavoriteQuery(it, kw)) : base;
+                    return sortFavoriteItems(filtered);
                 };
 
                 const renderGrid = () => {
@@ -7338,6 +7419,10 @@
                 copyAllBtn.onclick = () => copyMagnets(getFiltered(), copyAllBtn, '📋 复制本夹全部磁力');
                 searchInput.oninput = () => {
                     viewState.detailQuery = searchInput.value;
+                    renderGrid();
+                };
+                sortSelect.onchange = () => {
+                    viewState.sortOrder = sortSelect.value;
                     renderGrid();
                 };
 
